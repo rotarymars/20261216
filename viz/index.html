@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>polypack live viewer</title>
+<style>
+  :root { --bg:#f6f5f2; --panel:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#d9d7d2; --accent:#d4572a; --ok:#2f8f5b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#17171a; --panel:#222226; --ink:#ececef; --mute:#9a9aa2; --line:#3a3a40; --accent:#ff8a5c; --ok:#5cc58a; }
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  label { color:var(--mute); display:flex; gap:6px; align-items:center; }
+  select, input, button { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  input[type=number] { width:80px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #stats { display:flex; flex-wrap:wrap; gap:20px; padding:10px 16px; color:var(--mute); }
+  #stats b { color:var(--ink); font-variant-numeric:tabular-nums; }
+  #action { padding:0 16px 4px; min-height:22px; }
+  #legend { padding:0 16px 8px; color:var(--mute); font-size:12px; display:flex; gap:16px; flex-wrap:wrap; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; margin-right:4px; }
+  #bins { display:flex; flex-wrap:wrap; gap:14px; padding:8px 16px 24px; }
+  .bin { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  .bin.open { border-color:var(--accent); }
+  .bin .cap { display:flex; justify-content:space-between; font-size:12px; color:var(--mute); margin-bottom:4px; }
+  canvas { display:block; }
+  #offline { padding:0 16px 24px; }
+  #offline h2 { font-size:14px; margin:0 0 4px; }
+  #offline p { margin:0 0 8px; color:var(--mute); font-size:12px; }
+  #patterns { display:flex; flex-wrap:wrap; gap:10px; }
+  .prog { display:flex; align-items:center; gap:10px; padding:2px 16px 6px; font-size:12px; color:var(--mute); font-variant-numeric:tabular-nums; }
+  .prog[hidden] { display:none; }
+  .prog .lbl { min-width:8.5em; color:var(--ink); }
+  .prog .bar { position:relative; flex:0 0 320px; height:8px; border-radius:4px; background:var(--line); overflow:hidden; }
+  .prog .bar div { position:absolute; left:0; top:0; bottom:0; width:0; }
+  .prog .buf { background:var(--accent); opacity:.3; }
+  .prog .fill { background:var(--accent); }
+  .pat { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+  .pat.running { border-color:var(--accent); }
+  .pat.best { border-color:var(--ok); box-shadow:0 0 0 1px var(--ok); }
+  .pat.skipped { opacity:.45; }
+  .pat .head { display:flex; justify-content:space-between; gap:10px; font-size:12px; margin-bottom:4px; }
+  .pat .head .st { color:var(--mute); font-variant-numeric:tabular-nums; }
+  .pat .mini { display:flex; flex-wrap:wrap; gap:4px; max-width:340px; min-height:20px; }
+  .pat .mini .bin { padding:2px; border-radius:4px; }
+  .pat .mini .bin .cap { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>polypack live</h1>
+  <label>Player <select id="player">
+    <option value="greedy">greedy (bottom-left fill)</option>
+    <option value="firstfit">first fit</option>
+    <option value="policy">trained policy</option>
+  </select></label>
+  <label id="modelWrap" hidden>Model <select id="model"></select></label>
+  <label id="settleWrap"><input id="settle" type="checkbox" checked> slide down/left after placing</label>
+  <label>Seed <input id="seed" type="number" value="1"></label>
+  <label title="each episode gets a random number of pieces in this range (picked by the seed)">Pieces <input id="minItems" type="number" min="1" value="501" style="width:4.5em">–<input id="maxItems" type="number" min="1" value="1000" style="width:4.5em"></label>
+  <button id="random" title="a new random number of pieces, with new random shapes, and start">Random pieces</button>
+  <label>Speed <input id="speed" type="range" min="0.25" max="8" step="0.25" value="1"><span id="speedOut">1×</span></label>
+  <label><input id="showLegal" type="checkbox" checked> show free spots</label>
+  <button id="start" class="primary">Start</button>
+  <button id="pause">Pause</button>
+</header>
+<div id="stats">
+  <span>Item <b id="sItem">–</b></span>
+  <span>Bins used <b id="sBins">–</b></span>
+  <span>Area lower bound <b id="sLB">–</b></span>
+  <span>Legal moves <b id="sLegal">–</b></span>
+  <span title="fewest bins found when all pieces are known in advance (many packing patterns tried)">Offline reference <b id="sOff">–</b></span>
+  <span title="bins used ÷ offline reference bins; lower is better, 1.00 = as good as offline">Score <b id="sScore">–</b></span>
+  <span id="status"></span>
+</div>
+<div class="prog" id="progPlay" hidden title="dark: pieces shown so far; light: pieces the player has already decided (shown next)"><span class="lbl">Episode</span><span class="bar"><div class="buf"></div><div class="fill"></div></span><span class="txt"></span></div>
+<div class="prog" id="progOff" hidden title="pieces placed by all offline patterns together; a pattern skipped because an earlier one is already optimal counts as done"><span class="lbl">Offline reference</span><span class="bar"><div class="buf"></div><div class="fill"></div></span><span class="txt"></span></div>
+<div id="action"></div>
+<div id="legend">
+  <span><span class="sw" style="background:var(--ok);opacity:.5"></span>spots where this piece (this rotation) fits, checked exactly</span>
+  <span id="legProb" hidden><span class="sw" style="background:var(--accent);opacity:.6"></span>network's probability for each spot</span>
+  <span><span class="sw" style="border:2px solid var(--ink)"></span>chosen spot (lower-left corner of the piece's box)</span>
+</div>
+<div id="bins"></div>
+<div id="offline" hidden>
+  <h2>Offline reference (live): the same pieces, all known in advance</h2>
+  <p id="offlineInfo"></p>
+  <div id="patterns"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const SIZE = 300, PAD = 4;
+const ROT_NAMES = ["0°", "≈45°", "90°", "≈135°", "180°", "≈225°", "270°", "≈315°"];
+
+let es = null, queue = [], bins = [], current = null, paused = false, meta = null;
+
+function hue(i) { return (i * 137.508) % 360; }
+function css(name) { return getComputedStyle(document.body).getPropertyValue(name).trim(); }
+
+function makeBin(index, parent = $("bins"), scale = 1) {
+  const div = document.createElement("div");
+  div.className = "bin";
+  div.innerHTML = `<div class="cap"><span>Bin ${index + 1}</span><span class="fill"></span></div>`;
+  const c = document.createElement("canvas");
+  const dpr = (window.devicePixelRatio || 1) * scale;
+  const px = SIZE + 2 * PAD;
+  c.width = px * dpr; c.height = px * dpr;
+  c.style.width = px * scale + "px"; c.style.height = px * scale + "px";
+  c.getContext("2d").scale(dpr, dpr);
+  div.appendChild(c);
+  parent.appendChild(div);
+  return { div, canvas: c, items: [], fill: 0, closed: false };
+}
+
+function toPx([x, y]) { return [PAD + x * SIZE, PAD + (1 - y) * SIZE]; }
+
+function drawPoly(ctx, pts, fill, stroke, alpha = 1, width = 1) {
+  ctx.beginPath();
+  pts.forEach((p, i) => { const [x, y] = toPx(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.closePath();
+  if (fill) { ctx.globalAlpha = alpha; ctx.fillStyle = fill; ctx.fill(); }
+  ctx.globalAlpha = 1; ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke();
+}
+
+// Grid cell (gx, gy) covers [gx/G, (gx+1)/G] x [gy/G, (gy+1)/G]; its lower-left
+// corner is where the piece's bounding box would start.
+function cellRect(gx, gy) {
+  const G = meta.grid, s = SIZE / G;
+  return [PAD + gx * s, PAD + (G - 1 - gy) * s, s, s];
+}
+
+function drawBin(b, idx) {
+  const ctx = b.canvas.getContext("2d");
+  ctx.clearRect(0, 0, SIZE + 2 * PAD, SIZE + 2 * PAD);
+  ctx.strokeStyle = css("--line"); ctx.lineWidth = 1;
+  ctx.strokeRect(PAD, PAD, SIZE, SIZE);
+
+  const s = current && current.step.targetBin === idx ? current.step : null;
+  if (s && current.phase === "show") {
+    const G = meta.grid;
+    if ($("showLegal").checked) {
+      ctx.fillStyle = css("--ok");
+      for (let k = 0; k < G * G; k++) {
+        if (s.legalMap[k] !== "1") continue;
+        const [x, y, w, h] = cellRect(k % G, Math.floor(k / G));
+        ctx.globalAlpha = 0.22; ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
+      }
+    }
+    if (s.probMap) {
+      const mx = Math.max(...s.probMap, 1e-12);
+      ctx.fillStyle = css("--accent");
+      s.probMap.forEach((p, k) => {
+        if (p <= 0) return;
+        const [x, y, w, h] = cellRect(k % G, Math.floor(k / G));
+        ctx.globalAlpha = 0.75 * Math.sqrt(p / mx); ctx.fillRect(x, y, w, h);
+      });
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  for (const it of b.items) drawPoly(ctx, it.pts, `hsl(${hue(it.n)} 60% 62%)`, `hsl(${hue(it.n)} 45% 35%)`, b.closed ? 0.45 : 0.85);
+
+  if (s) {
+    const [x, y, w, h] = cellRect(s.gx, s.gy);
+    ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+    if (current.phase !== "show") {
+      drawPoly(ctx, s.path[s.path.length - 1], null, css("--mute"), 0, 1);  // where it will rest
+      drawPoly(ctx, current.pts, css("--accent"), css("--ink"), 0.9, 1.5);
+    }
+  }
+  b.div.classList.toggle("open", !b.closed);
+  b.div.querySelector(".fill").textContent = b.items.length ? `${Math.round(b.fill * 100)}% full` : "";
+}
+
+function redrawAll() { bins.forEach(drawBin); }
+
+function lerpPoly(a, b, t) { return a.map((p, i) => [p[0] + (b[i][0] - p[0]) * t, p[1] + (b[i][1] - p[1]) * t]); }
+
+function startStep(step) {
+  while (bins.length <= step.targetBin) bins.push(makeBin(bins.length));
+  bins.forEach((b, i) => b.closed = i < step.openFrom);
+  const segs = [];
+  for (let i = 1; i < step.path.length; i++) {
+    const a = step.path[i - 1][0], b = step.path[i][0];
+    segs.push(Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+  // Phases: "show" (free spots and the chosen spot), "place" (piece appears
+  // there), "slide" (settling path).
+  current = { step, segs, seg: 0, t: 0, pts: step.path[0], phase: "show", timer: 0.45 };
+  $("sItem").textContent = `${step.index + 1} / ${meta.items}`;
+  updateProg(progPlay, step.index + 1, meta.items, received, "pieces");
+  $("sLegal").textContent = step.legalCount;
+  const where = step.newBin ? "a new bin" : `open bin ${step.slot + 1} (Bin ${step.targetBin + 1})`;
+  let txt = `Chosen: ${where}, rotation ${ROT_NAMES[step.rotation] ?? step.rotation}, spot (${step.gx}, ${step.gy})`;
+  if (step.chosenProb !== undefined) txt += ` · p = ${(step.chosenProb * 100).toFixed(1)}%`;
+  if (step.slotProbs) txt += ` · bin choice: ` + step.slotProbs.map((p, i) => `${i === step.slotProbs.length - 1 ? "new" : "open " + (i + 1)} ${(p * 100).toFixed(0)}%`).join(", ");
+  $("action").textContent = txt;
+}
+
+function finishStep() {
+  const s = current.step, b = bins[s.targetBin];
+  b.items.push({ pts: s.path[s.path.length - 1], n: s.index });
+  b.fill = s.fill;
+  $("sBins").textContent = s.binsUsed;
+  $("sLB").textContent = s.lowerBound;
+  current = null;
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.1, (now - last) / 1000) * +$("speed").value;
+  last = now;
+  if (!paused) {
+    if (!current && queue.length) {
+      const msg = queue.shift();
+      if (msg.type === "step") startStep(msg);
+      else if (msg.type === "done") {
+        bins.forEach(b => b.closed = false);
+        let txt = `Done: ${msg.binsUsed} bins (area lower bound ${msg.lowerBound})`;
+        if (msg.score >= 0) { $("sScore").textContent = msg.score.toFixed(2); txt += ` · score ${msg.score.toFixed(2)}`; }
+        $("status").textContent = txt;
+        finishProg(progPlay, `done · ${msg.binsUsed} bins`);
+      }
+    }
+    if (current) {
+      if (current.phase === "show" || current.phase === "place") {
+        current.timer -= dt;
+        if (current.timer <= 0) {
+          if (current.phase === "show") { current.phase = "place"; current.timer = 0.3; }
+          else current.phase = "slide";
+        }
+      } else if (current.seg < current.segs.length) {
+        const speed = 1.4;  // bin widths per second
+        const len = current.segs[current.seg] || 1e-9;
+        current.t += dt * speed / len;
+        const s = current.step;
+        if (current.t >= 1) { current.seg++; current.t = 0; current.pts = s.path[current.seg]; }
+        else current.pts = lerpPoly(s.path[current.seg], s.path[current.seg + 1], current.t);
+      } else finishStep();
+    }
+    redrawAll();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// Offline reference, live: every packing pattern (an item order plus a
+// bin-choice rule) runs at the same time as the episode, and each placement
+// is drawn the moment the packer makes it.
+let offline = null;
+
+// Progress bars with elapsed time and an ETA from the speed over the last
+// ~20 s (so pausing or changing the animation speed is reflected quickly).
+function fmtTime(sec) {
+  if (!isFinite(sec) || sec < 0) return "?";
+  sec = Math.round(sec);
+  if (sec < 60) return sec + "s";
+  if (sec < 3600) return Math.floor(sec / 60) + "m" + String(sec % 60).padStart(2, "0") + "s";
+  return Math.floor(sec / 3600) + "h" + String(Math.floor(sec / 60) % 60).padStart(2, "0") + "m";
+}
+function makeProg(id) {
+  const el = $(id);
+  const pr = { el, start: performance.now(), samples: [], doneAt: null };
+  el.hidden = false;
+  el.querySelector(".fill").style.width = "0";
+  el.querySelector(".buf").style.width = "0";
+  el.querySelector(".txt").textContent = "starting…";
+  return pr;
+}
+function updateProg(pr, done, total, buffered, unit) {
+  if (!pr || pr.doneAt) return;
+  const now = performance.now();
+  pr.samples.push([now, done]);
+  while (pr.samples.length > 2 && now - pr.samples[0][0] > 20000) pr.samples.shift();
+  const f = total > 0 ? Math.min(1, done / total) : 0;
+  pr.el.querySelector(".fill").style.width = (100 * f) + "%";
+  if (buffered !== undefined) pr.el.querySelector(".buf").style.width = (100 * Math.min(1, buffered / total)) + "%";
+  const elapsed = (now - pr.start) / 1000;
+  const [t0, d0] = pr.samples[0];
+  const rate = (done - d0) / Math.max(1e-3, (now - t0) / 1000);
+  const eta = done >= total ? 0 : rate > 0 ? (total - done) / rate : Infinity;
+  pr.el.querySelector(".txt").textContent =
+    `${(100 * f).toFixed(1)}% · ${done} / ${total} ${unit} · ${fmtTime(elapsed)} elapsed · ETA ${fmtTime(eta)}`;
+}
+function finishProg(pr, text) {
+  if (!pr || pr.doneAt) return;
+  pr.doneAt = performance.now();
+  pr.el.querySelector(".fill").style.width = "100%";
+  pr.el.querySelector(".buf").style.width = "100%";
+  pr.el.querySelector(".txt").textContent = `${text} · took ${fmtTime((pr.doneAt - pr.start) / 1000)}`;
+}
+let progPlay = null, progOff = null, received = 0;  // { pats: [{ name, description, div, st, bins, placed, bins count }], total }
+
+function offlinePlan(msg) {
+  $("offline").hidden = false;
+  $("patterns").innerHTML = "";
+  offline = { total: meta ? meta.items : 0, pats: [], skipped: 0 };
+  progOff = makeProg("progOff");
+  msg.patterns.forEach(p => {
+    const div = document.createElement("div");
+    div.className = "pat";
+    div.title = p.description;
+    div.innerHTML = `<div class="head"><span>${p.name}</span><span class="st">waiting</span></div><div class="mini"></div>`;
+    $("patterns").appendChild(div);
+    offline.pats.push({ ...p, div, st: div.querySelector(".st"), mini: div.querySelector(".mini"), bins: [], placed: 0, last: null, result: null });
+  });
+  $("offlineInfo").textContent = `The same pieces, all known in advance, packed with ${msg.patterns.length} patterns at once (hover a pattern for what it does). ` +
+    `Name = piece order / bin rule. Running live…`;
+}
+
+function drawMini(p, b) {
+  const bin = p.bins[b];
+  drawBin(bin, -1);
+  bin.div.classList.remove("open");
+  if (p.last && p.last.bin === b) drawPoly(bin.canvas.getContext("2d"), p.last.pts, null, css("--accent"), 0, 2.5);
+}
+
+function offlineEvent(msg) {
+  if (!offline) return;
+  const p = offline.pats[msg.pattern];
+  if (msg.type === "offlineStart") { p.div.classList.add("running"); p.st.textContent = "starting"; }
+  else if (msg.type === "offlineSkip") { p.div.classList.add("skipped"); p.st.textContent = "skipped (already optimal)"; offline.skipped++; }
+  else if (msg.type === "offlinePlace") {
+    while (p.bins.length <= msg.bin) p.bins.push(makeBin(p.bins.length, p.mini, 0.3));
+    const prev = p.last ? p.last.bin : -1;
+    p.last = { bin: msg.bin, pts: msg.poly };
+    p.bins[msg.bin].items.push({ pts: msg.poly, n: msg.item });
+    p.placed++;
+    drawMini(p, msg.bin);
+    if (prev >= 0 && prev !== msg.bin) drawMini(p, prev);
+    p.st.textContent = `piece ${p.placed}${offline.total ? " / " + offline.total : ""} · ${p.bins.length} bin${p.bins.length > 1 ? "s" : ""}`;
+  }
+  if (offline.total && msg.type !== "offlineStart") {
+    const placed = offline.pats.reduce((a, q) => a + q.placed, 0) + offline.skipped * offline.total;
+    updateProg(progOff, placed, offline.total * offline.pats.length, undefined, "placements");
+  } else if (msg.type === "offlineFinish") {
+    p.result = msg.bins;
+    p.div.classList.remove("running");
+    const b = p.last ? p.last.bin : -1;
+    p.last = null;
+    if (b >= 0) drawMini(p, b);
+    p.st.textContent = `done · ${msg.bins} bin${msg.bins > 1 ? "s" : ""}`;
+  }
+}
+
+function offlineDone(msg) {
+  $("sOff").textContent = `${msg.bins} bins`;
+  finishProg(progOff, `done · ${msg.bins} bins`);
+  if (!offline) return;
+  offline.pats.forEach(p => {
+    if (p.result === msg.bins) { p.div.classList.add("best"); p.st.textContent += " ★"; }
+  });
+  $("offlineInfo").textContent = `${msg.patternsTried} patterns tried; the fewest bins is ${msg.bins} (★, first reached by ${msg.pattern}). ` +
+    (msg.proven ? "That equals the area lower bound, so it is optimal." : `The area lower bound is ${msg.lowerBound}, so it may not be optimal.`) +
+    " Hover a pattern for what it does; colors match the pieces above.";
+}
+
+function start() {
+  if (es) es.close();
+  queue = []; current = null; bins = []; $("bins").innerHTML = ""; paused = false;
+  $("offline").hidden = true; $("patterns").innerHTML = ""; offline = null;
+  $("progPlay").hidden = true; $("progOff").hidden = true; progPlay = progOff = null; received = 0;
+  $("pause").textContent = "Pause";
+  $("status").textContent = "running…"; $("action").textContent = "";
+  ["sItem", "sBins", "sLB", "sLegal", "sOff", "sScore"].forEach(id => $(id).textContent = "–");
+  const p = new URLSearchParams({
+    player: $("player").value, seed: $("seed").value, model: $("model").value || "",
+    settle: $("settle").checked ? "1" : "0",
+    minItems: $("minItems").value, maxItems: $("maxItems").value,
+  });
+  es = new EventSource("/stream?" + p);
+  let ended = false;
+  es.onmessage = e => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "start") { meta = msg; $("legProb").hidden = msg.player !== "policy"; progPlay = makeProg("progPlay"); }
+    else if (msg.type === "error") { ended = true; $("status").textContent = "Error: " + msg.message; es.close(); }
+    else if (msg.type === "offlinePlan") offlinePlan(msg);
+    else if (msg.type.startsWith("offline") && msg.type !== "offline") offlineEvent(msg);
+    else if (msg.type === "offline") offlineDone(msg);
+    else { if (msg.type === "step") received++; queue.push(msg); if (msg.type === "done") { ended = true; es.close(); } }
+  };
+  es.onerror = () => {
+    es.close();
+    if (!ended) $("status").textContent =
+      "Stopped unexpectedly: see the terminal running viz/server.py (restart it after git pull)";
+  };
+}
+
+$("start").onclick = start;
+$("random").onclick = () => { $("seed").value = Math.floor(Math.random() * 1e9); start(); };
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; };
+$("speed").oninput = () => $("speedOut").textContent = $("speed").value + "×";
+$("player").onchange = () => {
+  const policy = $("player").value === "policy";
+  $("modelWrap").hidden = !policy;
+  $("settleWrap").hidden = policy;  // a policy uses the setting it was trained with
+};
+
+fetch("/models").then(r => r.json()).then(list => {
+  $("model").innerHTML = list.length ? list.map(m => `<option>${m}</option>`).join("") : `<option value="">(no models yet)</option>`;
+});
+</script>
+</body>
+</html>
